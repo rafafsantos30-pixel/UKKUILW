@@ -1,0 +1,98 @@
+name: REDLINE Performance - Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build REDLINE 2.8.0
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Extrair ZIP do REDLINE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $zipPath = Join-Path $env:GITHUB_WORKSPACE 'REDLINE-Performance-2.8.0-MANUTENCAO-PC-INTEGRADA.zip'
+
+          if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "ZIP do REDLINE 2.8.0 não encontrado."
+          }
+
+          $destination = Join-Path $env:RUNNER_TEMP 'REDLINE-SOURCE'
+
+          if (Test-Path -LiteralPath $destination) {
+            Remove-Item -LiteralPath $destination -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $destination -Force
+
+          $projectPackage = Get-ChildItem -LiteralPath $destination -Filter 'package.json' -File -Recurse |
+            Where-Object {
+              $_.FullName -notmatch '[\\/](node_modules|\.git)[\\/]'
+            } |
+            Where-Object {
+              try {
+                (Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json).name -eq 'redline-performance'
+              }
+              catch {
+                $false
+              }
+            } |
+            Select-Object -First 1
+
+          if (-not $projectPackage) {
+            throw 'Não foi encontrado o package.json do REDLINE.'
+          }
+
+          "PROJECT_DIR=$($projectPackage.Directory.FullName)" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Write-Host "Projeto encontrado: $($projectPackage.Directory.FullName)"
+
+      - name: Instalar dependências
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm.cmd install --no-audit --no-fund
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Executar testes e gerar EXE
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm.cmd run dist:win
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Enviar instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: REDLINE-Performance-2.8.0-Windows
+          path: ${{ env.PROJECT_DIR }}/release/*.exe
+          if-no-files-found: error
+          retention-days: 30
